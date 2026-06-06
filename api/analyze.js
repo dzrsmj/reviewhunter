@@ -368,7 +368,7 @@ async function searchAppByName(appName, country) {
 
 async function categoryScan(searchTerm, country, apiKey, provider) {
   // Step 1: iTunes Search 获取Top App列表
-  const searchUrl = `${ITUNES_SEARCH}?term=${encodeURIComponent(searchTerm)}&country=${country}&entity=software&limit=30`;
+  const searchUrl = `${ITUNES_SEARCH}?term=${encodeURIComponent(searchTerm)}&country=${country}&entity=software&limit=20`;
   const searchResp = await fetch(searchUrl);
   if (!searchResp.ok) throw new Error(`iTunes Search 失败: ${searchResp.status}`);
   const searchData = await searchResp.json();
@@ -380,7 +380,7 @@ async function categoryScan(searchTerm, country, apiKey, provider) {
 
   // Step 2: 并行抓取每个App的评论（第一页），计算基础指标
   const appResults = [];
-  const BATCH_SIZE = 5;
+  const BATCH_SIZE = 3; // Vercel 免费层减小并发
   for (let i = 0; i < apps.length; i += BATCH_SIZE) {
     const batch = apps.slice(i, i + BATCH_SIZE);
     const batchResults = await Promise.all(batch.map(app => fetchAppReviews(app)));
@@ -397,7 +397,7 @@ async function categoryScan(searchTerm, country, apiKey, provider) {
     .sort((a, b) => b.opportunityScore - a.opportunityScore);
 
   // Step 4: 聚合Top 15的差评，送AI做跨App分析
-  const topApps = ranked.slice(0, 15);
+  const topApps = ranked.slice(0, 10);
   const allNegReviews = [];
   topApps.forEach(app => {
     app.negativeReviews.forEach(r => {
@@ -447,22 +447,16 @@ async function fetchAppReviews(app) {
   const iconUrl = app.artworkUrl100 || '';
 
   let allReviews = [];
-  // 抓取第一页评论（中国区+美国区各一页）
-  for (const country of ['cn', 'us']) {
-    try {
-      const url = APP_STORE_RSS
-        .replace('COUNTRY', country)
-        .replace('PAGE', '1')
-        .replace('APPID', appId);
-      const resp = await fetch(url, { headers: { 'Accept': 'application/json' } });
-      if (!resp.ok) continue;
+  // 只抓中国区第一页（Vercel 免费层减少请求数）
+  try {
+    const url = APP_STORE_RSS.replace('COUNTRY', 'cn').replace('PAGE', '1').replace('APPID', appId);
+    const resp = await fetch(url, { headers: { 'Accept': 'application/json' }, signal: AbortSignal.timeout(5000) });
+    if (resp.ok) {
       const data = await resp.json();
       const entries = data?.feed?.entry || [];
-      const parsed = entries.map(parseReviewEntry).filter(Boolean);
-      allReviews.push(...parsed);
-      if (allReviews.length >= 30) break;
-    } catch { continue; }
-  }
+      allReviews = entries.map(parseReviewEntry).filter(Boolean);
+    }
+  } catch { /* skip failed apps */ }
 
   const negativeReviews = allReviews.filter(r => {
     const text = (r.title + ' ' + r.content).trim();
@@ -637,4 +631,4 @@ function corsJson(data, status = 200) {
   });
 }
 
-export const config = { runtime: 'edge' };
+// 改用 serverless function（比 edge function 更稳定，超时时间更长）
